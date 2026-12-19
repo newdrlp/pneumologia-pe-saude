@@ -179,6 +179,11 @@ window.peGetGclid=function(){try{var r=localStorage.getItem('pe_gclid');if(!r)re
     <div class="aviso" id="aviso">⏰ Fora do horário comercial. Seu agendamento será confirmado até o primeiro dia útil.</div>
     <div class="fg"><label>Nome completo</label><input type="text" id="nome" placeholder="Seu nome completo" autocomplete="name"></div>
     <div class="fg"><label>WhatsApp (com DDD)</label><input type="tel" id="whatsapp" placeholder="(81) 99999-9999" autocomplete="tel"></div>
+    <div class="fg"><label for="dn-pedido">Data de nascimento</label>
+      <input type="date" id="dn-pedido" autocomplete="bday" min="1900-01-01" required>
+      <small>Usamos sua data de nascimento para localizar seu pedido na recepção.</small>
+    </div>
+    <div class="fg"><label>WhatsApp (com DDD)</label><input type="tel" id="whatsapp" placeholder="(81) 99999-9999" autocomplete="tel"></div>
     <div class="fg"><label>Tipo de atendimento</label>
       <div class="rg">
         <div class="ro" onclick="selectOpt(this,'tipo')">Primeira consulta</div>
@@ -200,9 +205,9 @@ window.peGetGclid=function(){try{var r=localStorage.getItem('pe_gclid');if(!r)re
   </div>
   <div class="sucesso fade-in" id="sucesso">
     <div style="text-align:center;font-size:56px;margin-bottom:12px">📅</div>
-    <h3>Pré-agendamento registrado!</h3>
+    <h3>Solicitação recebida</h3>
     <div class="det" id="det"></div>
-    <p class="msg">Seu pedido foi registrado. Entraremos em contato pelo WhatsApp para confirmar.<br>Se precisar mudar a data, basta refazer o pré-agendamento.</p>
+    <p class="msg">A consulta ainda depende de confirmação. Entraremos em contato pelo WhatsApp para confirmar.<br>Se precisar mudar a data, basta refazer o pré-agendamento.</p>
     <div id="pp"></div>
   </div>
 </div>
@@ -241,22 +246,72 @@ var TURNO_NOME={"manha":"Manhã","tarde":"Tarde","ambos":"Manhã e tarde"};
 var estado={tipo:null,periodo:null};
 function selectOpt(el,campo){el.parentElement.querySelectorAll('.ro').forEach(function(o){o.classList.remove('ativo');});el.classList.add('ativo');estado[campo]=el.textContent.trim();}
 function verificarHorario(){var h=new Date().getHours(),d=new Date().getDay();var av=document.getElementById('aviso');if(av)av.style.display=(d===0||d===6||h<8||h>=18)?'block':'none';}
-function enviar(){
+(function() {
+  'use strict';
+  var endpoint='https://script.google.com/macros/s/AKfycbxa5lYHDL1qhP7MOad4TzuJ5ff7HI_7_PMKwB2d5gxNVWFJTJuktcyqL6FswLvMS9c0/exec';
+  window.solicitarUnidade=async function(pedido) {
+    var controller=new AbortController();
+    var timer=setTimeout(function(){controller.abort();},22000);
+    try {
+      var resposta=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'text/plain'},
+        body:JSON.stringify(pedido),signal:controller.signal});
+      if(!resposta.ok) throw new Error('pedido');
+      return await resposta.json();
+    } finally {clearTimeout(timer);}
+  };
+})();
+  function aindaDisponivel(slot, agora) {
+    var partes=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Recife',hourCycle:'h23',
+      year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(agora);
+    var d={}; partes.forEach(function(p){d[p.type]=p.value;});
+    var hoje=d.year+'-'+d.month+'-'+d.day;
+    if(slot.date!==hoje) return slot.date>hoje;
+    var hora=d.hour+':'+d.minute;
+    if(slot.period==='horario') return !/^\d\d:\d\d$/.test(slot.time) || hora<slot.time;
+    if(slot.period==='manha') return hora<'12:00';
+    return hora<(slot.unitId==='caruaru'?'18:00':'17:00');
+  }
+async function enviar(){
   var nome=document.getElementById('nome').value.trim(),wpp=document.getElementById('whatsapp').value.trim();
   if(!nome){alert("Informe seu nome.");return;}if(!wpp){alert("Informe seu WhatsApp.");return;}
   if(!estado.tipo){alert("Selecione o tipo de atendimento.");return;}if(!estado.periodo){alert("Selecione o período.");return;}
+  if(!aindaDisponivel({date:PROX_DATA,period:TURNO},new Date())){alert('Turno encerrado. Escolha outra data.');return;}
   var btn=document.getElementById('btn-sub');btn.disabled=true;btn.textContent="Registrando...";
   var d=new Date(PROX_DATA+'T12:00:00'),dl=d.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'2-digit'});
-  var periodoEnvio=estado.periodo+' | '+dl+' | '+TURNO_NOME[TURNO]+' '+HORARIO;
-  fetch(SCRIPT_URL,{method:"POST",body:JSON.stringify({gclid:(window.peGetGclid?window.peGetGclid():''),nome:nome,whatsapp:wpp,clinica:CLINICA,cidade:CIDADE,tipo:estado.tipo,periodo:periodoEnvio,periodo_preferido:estado.periodo,data_atendimento:PROX_DATA,data_atendimento_label:dl,turno_atendimento:TURNO,horario_atendimento:HORARIO})})
-  .then(function(){
-    document.getElementById('form-card').style.display='none';gtag_form_conversion();
-    document.getElementById('det').innerHTML='<strong>'+nome+'</strong>, pré-agendamento para <strong>'+CIDADE+'</strong> registrado.<br>Data escolhida: <strong>'+dl+'</strong><br>'+TURNO_NOME[TURNO]+' · '+HORARIO+'<br>WhatsApp: <strong>'+wpp+'</strong>';
+  var turnoPedido=TURNO, horaPedido=HORARIO;
+  var nasc=document.getElementById('dn-pedido').value;
+  var tel=wpp.replace(/\D/g,'').replace(/^55(?=\d{10,11}$)/,'');
+  if(!nasc || nasc<'1900-01-01' || nasc>new Date().toISOString().slice(0,10) ||
+      !/^\d{10,11}$/.test(tel) || !/^[a-zA-ZÀ-ÿ][a-zA-ZÀ-ÿ' .-]{2,99}$/.test(nome)){
+    btn.disabled=false;btn.textContent='Registrar meu agendamento';
+    alert('Confira seu nome, nascimento e WhatsApp com DDD.');return;
+  }
+  var dn=nasc.split('-').reverse().join('/');
+  var pedido={acao:'solicitar_saude',nome:nome,data_nasc:dn,telefone:tel,data:PROX_DATA,tipo:estado.tipo,periodo:estado.periodo};
+  try {
+    var resposta=await window.solicitarUnidade(pedido);
+    if(!resposta.ok) throw new Error('pedido');
+  } catch(e) {
+    btn.disabled=false;btn.textContent='Registrar meu agendamento';
+    alert('Não foi possível confirmar o registro. Tente de novo ou fale com a equipe pelo WhatsApp.');return;
+  }
+  // O canal original continua recebendo apenas os dados de contato anteriores.
+  var periodoEnvio=pedido.periodo+' | '+dl+' | '+TURNO_NOME[turnoPedido]+' '+horaPedido;
+  fetch(SCRIPT_URL,{method:"POST",body:JSON.stringify({gclid:(window.peGetGclid?window.peGetGclid():''),nome:nome,whatsapp:wpp,clinica:CLINICA,cidade:CIDADE,tipo:pedido.tipo,periodo:periodoEnvio,periodo_preferido:pedido.periodo,data_atendimento:pedido.data,data_atendimento_label:dl,turno_atendimento:turnoPedido,horario_atendimento:horaPedido})})
+    .then(function(r){if(!r.ok) throw new Error('contato');})
+    .catch(function(){document.getElementById('det').textContent+=' Não foi possível avisar a equipe pelo canal habitual. Confirme pelo WhatsApp.';});
+  document.getElementById('form-card').style.display='none';
+  if(typeof gtag_form_conversion==='function') gtag_form_conversion();
+  document.getElementById('det').textContent=nome+', solicitação para '+CIDADE+' em '+dl+' · '+pedido.periodo+'.';
+  var estadoEnviado=pedido;
     var pp=document.getElementById('pp');
-    if(estado.tipo==='Primeira consulta'||estado.tipo==='Nova consulta'){pp.innerHTML='<div class="pc"><div class="pci"><strong>Preencha sua ficha de pré-atendimento</strong><span style="font-size:15px;display:block;margin-top:6px">Agora, registre suas queixas e informações adicionais de saúde, diretamente para o Dr. Lucas Pereira estar ciente ao iniciar seu atendimento.</span></div><a class="btn-p" href="https://saude.pneumologia-pe.com.br/pre-atendimento/?clinica=saude" id="btn-ficha" target="_blank">Preencher ficha</a></div>';setTimeout(function(){var el=document.getElementById("btn-ficha");if(el)el.scrollIntoView({behavior:"smooth",block:"center"});},300);}
-    else if(estado.tipo==='Exame'||estado.tipo==='Espirometria'){pp.innerHTML='<div class="pc"><div class="pci"><strong>Preparo para Espirometria</strong><span>Você será direcionado às orientações de preparo do exame.</span></div><a class="btn-p" href="/espirometria/">Ver orientações agora</a></div>';setTimeout(function(){window.location.href='/espirometria/';},3000);}
+    if(estadoEnviado.tipo==='Primeira consulta'||estadoEnviado.tipo==='Nova consulta'){pp.innerHTML='<div class="pc"><div class="pci"><strong>Preencha sua ficha de pré-atendimento</strong><span style="font-size:15px;display:block;margin-top:6px">Agora, registre suas queixas e informações adicionais de saúde, diretamente para o Dr. Lucas Pereira estar ciente ao iniciar seu atendimento.</span></div><a class="btn-p" href="https://saude.pneumologia-pe.com.br/pre-atendimento/?clinica=saude" id="btn-ficha" target="_self">Preencher ficha</a></div>';setTimeout(function(){var el=document.getElementById("btn-ficha");if(el)el.scrollIntoView({behavior:"smooth",block:"center"});},300);}
+    else if(estadoEnviado.tipo==='Exame'||estadoEnviado.tipo==='Espirometria'){pp.innerHTML='<div class="pc"><div class="pci"><strong>Preparo para Espirometria</strong><span>Você será direcionado às orientações de preparo do exame.</span></div><a class="btn-p" href="/espirometria/">Ver orientações agora</a></div>';setTimeout(function(){window.location.href='/espirometria/';},3000);}
     var sucesso=document.getElementById('sucesso');sucesso.style.display='block';sucesso.scrollIntoView({behavior:'smooth',block:'start'});
-  }).catch(function(){btn.disabled=false;btn.innerHTML='<span class="btn-icon" aria-hidden="true">✓</span>Registrar pré-agendamento';alert("Erro ao enviar. Tente novamente.");});
+    var ficha=document.getElementById('btn-ficha');
+    if(ficha) ficha.addEventListener('click',function(){
+      try { sessionStorage.setItem('saude-ficha',JSON.stringify({nome:nome,wa:tel,nasc:dn,ate:Date.now()+120000})); } catch(e){}
+    });
 }
 (function() {
   var FREQ = "semanal";
@@ -318,7 +373,7 @@ function renderAgendaSequencia(){
   if(FREQUENCIA==='semanal'){d=new Date(hoje);var diff=(DIA_SEMANA-d.getDay()+7)%7;d.setDate(d.getDate()+(diff===0?7:diff));for(var i=0;i<5;i++){itens.push({data:new Date(d),iso:isoData(d),turno:TURNO_HABITUAL,horario:HORARIO_HABITUAL,tipo:'habitual'});d.setDate(d.getDate()+7);}}
   else if(FREQUENCIA==='quinzenal'&&DATA_BASE){d=parseData(DATA_BASE);while(d<=hoje)d.setDate(d.getDate()+14);for(var j=0;j<5;j++){itens.push({data:new Date(d),iso:isoData(d),turno:TURNO_HABITUAL,horario:HORARIO_HABITUAL,tipo:'habitual'});d.setDate(d.getDate()+14);}}
   var vistos={};
-  itens=itens.sort(function(a,b){if(a.data-b.data!==0)return a.data-b.data;return a.tipo==='extra'?-1:1;}).filter(function(item){var key=item.iso+'|'+item.turno+'|'+item.horario+'|'+item.tipo;if(vistos[key])return false;vistos[key]=true;return true;}).slice(0,4);
+  itens=itens.filter(function(i){return i.turno==="cancelado" || aindaDisponivel({date:i.iso,period:i.turno},new Date());}).sort(function(a,b){if(a.data-b.data!==0)return a.data-b.data;return a.tipo==='extra'?-1:1;}).filter(function(item){var key=item.iso+'|'+item.turno+'|'+item.horario+'|'+item.tipo;if(vistos[key])return false;vistos[key]=true;return true;}).slice(0,4);
   AGENDA_OPCOES=itens;
   if(!itens.length){el.innerHTML='<div class="agenda-item"><div><div class="agenda-data">Agenda em atualização</div><div class="agenda-meta">Consulte a disponibilidade pelo WhatsApp.</div></div></div>';return;}
   el.innerHTML=itens.map(function(item,idx){var tag=item.tipo==='extra'?'Adicional':'Habitual';var meta=agendaTurnoNome(item.turno)+' · '+item.horario+(item.obs?' · '+item.obs:'');return '<button type="button" class="agenda-item" onclick="selecionarAgenda('+idx+',true)"><div><div class="agenda-data">'+fmtAgendaCurta(item.data)+'</div><div class="agenda-meta">'+meta+'</div></div><span class="agenda-tag '+(item.tipo==='extra'?'extra':'')+'">'+tag+'</span></button>';}).join('');
@@ -445,26 +500,7 @@ function iniciarRastreioLigacao() {
 </script>
 
 
-<script>
-// Atualiza link da ficha com dados do paciente quando disponíveis
-function atualizarLinkFicha() {
-  var btn = document.getElementById('btn-ficha');
-  if (!btn) return;
-  var nome = document.getElementById('nome-input') ? document.getElementById('nome-input').value : '';
-  var wpp  = document.getElementById('wpp-input')  ? document.getElementById('wpp-input').value  : '';
-  var url = 'https://saude.pneumologia-pe.com.br/pre-atendimento/?clinica=saude';
-  var sep = url.indexOf('?') >= 0 ? '&' : '?';
-  if (nome) { url += sep + 'nome=' + encodeURIComponent(nome); sep = '&'; }
-  if (wpp)  { url += sep + 'whatsapp=' + encodeURIComponent(wpp); }
-  btn.href = url;
-}
-// Observa campos do formulário de agendamento
-document.addEventListener('input', function(e) {
-  if (e.target && (e.target.id === 'nome-input' || e.target.id === 'wpp-input')) {
-    atualizarLinkFicha();
-  }
-});
-</script>
+
 
 </body>
 </html>
